@@ -93,6 +93,26 @@ describe('admin reports', () => {
     expect(asJson(entry.after)).toMatchObject({ end_km: trip.startKm + 25, reason: 'Driver typo' });
     expect((await admin.patch(`/api/admin/trips/${trip.id}`).send({ endKm: 1 })).status).toBe(400); // reason required
   });
+
+  it('the audit list names who and what each entry is about, never just IDs', async () => {
+    const c = await makeClient('Dangote');
+    const { logId, s, d } = await driverWithTrips(c, [{ purpose: 'A', km: 10 }]);
+    await s.post(`/api/me/logs/${logId}/submit`).send({ confirmedAt: new Date().toISOString() }).expect(200);
+    const admin = await loginAs((await makeAdmin()).phone);
+    const trip = (await admin.get(`/api/admin/logs/${logId}`)).body.log.trips[0];
+    await admin.patch(`/api/admin/trips/${trip.id}`).send({ endKm: trip.startKm + 25, reason: 'Driver typo' }).expect(200);
+    const other = await makeVehicle(c, { plate: 'KJA-456-CD' });
+    await admin.put(`/api/admin/drivers/${d.id}/vehicle`).send({ vehicleId: other }).expect(200);
+
+    const res = await admin.get('/api/admin/audit');
+    expect(res.status).toBe(200);
+    const driverName = (await db('users').where({ id: d.id }).first('name')).name;
+    const byAction = (a: string) => res.body.items.find((i: { action: string }) => i.action === a);
+    expect(byAction('trip.corrected')).toMatchObject({ subject: driverName, subjectDate: todayLocal() });
+    expect(byAction('log.submitted')).toMatchObject({ subject: driverName, subjectDate: todayLocal() });
+    expect(byAction('driver.vehicle_assigned')).toMatchObject({ subject: driverName });
+    expect(res.body.names.vehicles[String(other)]).toBe('KJA-456-CD');
+  });
 });
 
 describe('admin user management', () => {

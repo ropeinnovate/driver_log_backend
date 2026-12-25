@@ -414,6 +414,17 @@ export interface AuditRow {
   after: unknown;
   ip: string | null;
   createdAt: string;
+  /** Who or what the entry is about, in words: a person's name, a plate number or a client name. */
+  subject: string | null;
+  /** For daily logs and trips: the day of the log (YYYY-MM-DD). */
+  subjectDate: string | null;
+}
+
+/** Names for the IDs inside before/after (client_id, vehicle_id, unassignedDriverId), so nothing is shown as a number. */
+export interface AuditNames {
+  users: Record<string, string>;
+  vehicles: Record<string, string>;
+  clients: Record<string, string>;
 }
 
 // ---------------------------------------------------------------- uploads

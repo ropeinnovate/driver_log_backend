@@ -8,6 +8,7 @@ import {
   isAdminRole,
   resetPasswordQuery,
   vehicleInput,
+  type AuditNames,
   type AuditRow,
   type ClientRow,
   type ResetPasswordResponse,
@@ -390,17 +391,57 @@ adminRouter.get('/audit', async (req, res) => {
   const rows = await q;
   const page = rows.slice(0, f.limit);
   const parse = (v: unknown) => (typeof v === 'string' ? JSON.parse(v) : v);
-  const items: AuditRow[] = page.map((r: any) => ({
+  const parsed = page.map((r: any) => ({ ...r, before: parse(r.before), after: parse(r.after) }));
+  const { names, subjects } = await auditNames(parsed);
+  const items: AuditRow[] = parsed.map((r: any) => ({
     id: Number(r.id),
     actorUserId: r.actor_user_id,
     actorName: r.actor_name,
     action: r.action,
     entityType: r.entity_type,
     entityId: r.entity_id,
-    before: parse(r.before),
-    after: parse(r.after),
+    before: r.before,
+    after: r.after,
     ip: r.ip,
     createdAt: iso(r.created_at)!,
+    subject: subjects.get(`${r.entity_type}:${r.entity_id}`)?.name ?? null,
+    subjectDate: subjects.get(`${r.entity_type}:${r.entity_id}`)?.date ?? null,
   }));
-  res.json({ items, nextCursor: rows.length > f.limit ? String(page[page.length - 1].id) : null });
+  res.json({ items, names, nextCursor: rows.length > f.limit ? String(page[page.length - 1].id) : null });
 });
+
+/** Looks up, for one page of audit rows, the names behind every ID, so the log reads in words. */
+async function auditNames(rows: { entity_type: string; entity_id: string | null; before: any; after: any }[]) {
+  const ids = { users: new Set<string>(), vehicles: new Set<string>(), clients: new Set<string>(), logs: new Set<string>(), trips: new Set<string>() };
+  const add = (set: Set<string>, v: unknown) => {
+    if (v != null && v !== '') set.add(String(v));
+  };
+  for (const r of rows) {
+    const bucket = { user: ids.users, vehicle: ids.vehicles, client: ids.clients, daily_log: ids.logs, trip: ids.trips }[r.entity_type];
+    if (bucket) add(bucket, r.entity_id);
+    for (const side of [r.before, r.after]) {
+      if (!side || typeof side !== 'object') continue;
+      add(ids.vehicles, side.vehicle_id ?? side.vehicleId);
+      add(ids.clients, side.client_id ?? side.clientId);
+      add(ids.users, side.unassignedDriverId);
+    }
+  }
+  const pick = async (set: Set<string>, run: (list: string[]) => Promise<any[]>) => (set.size ? run([...set]) : []);
+  const [users, vehicles, clients, logs, trips] = await Promise.all([
+    pick(ids.users, (l) => db('users').whereIn('id', l).select('id', 'name')),
+    pick(ids.vehicles, (l) => db('vehicles').whereIn('id', l).select('id', 'plate_number as name')),
+    pick(ids.clients, (l) => db('clients').whereIn('id', l).select('id', 'name')),
+    pick(ids.logs, (l) => db('daily_logs as l').join('users as u', 'u.id', 'l.driver_id').whereIn('l.id', l).select('l.id', 'u.name', 'l.log_date as date')),
+    pick(ids.trips, (l) => db('trips as t').join('users as u', 'u.id', 't.driver_id').whereIn('t.id', l).select('t.id', 'u.name', 't.log_date as date')),
+  ]);
+  const toMap = (list: any[]) => Object.fromEntries(list.map((x) => [String(x.id), x.name as string]));
+  const names: AuditNames = { users: toMap(users), vehicles: toMap(vehicles), clients: toMap(clients) };
+  const subjects = new Map<string, { name: string; date: string | null }>();
+  const put = (type: string, list: any[]) => list.forEach((x) => subjects.set(`${type}:${x.id}`, { name: x.name, date: x.date ? String(x.date).slice(0, 10) : null }));
+  put('user', users);
+  put('vehicle', vehicles);
+  put('client', clients);
+  put('daily_log', logs);
+  put('trip', trips);
+  return { names, subjects };
+}
