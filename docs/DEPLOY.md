@@ -27,7 +27,7 @@ Browsers only ever talk to the Vercel address. Vercel forwards `/api/*` to Railw
 
 **Vercel (web app)**, from `driver-logbook/` (the repo root, so the build can use `shared/`):
 
-1. Put the Railway address in `vercel.json` in place of `RAILWAY_API_HOST`.
+1. The Railway address is set in `vercel.json` (`rewrites`); change it there if the API moves.
 2. `vercel login`, then `vercel --prod`. Build settings come from `vercel.json`.
 3. Set `APP_URL` on Railway to the Vercel address.
 
