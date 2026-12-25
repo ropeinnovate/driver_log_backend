@@ -1,0 +1,15 @@
+{
+  "name": "driver-log-backend",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["shared", "api"],
+  "scripts": {
+    "dev": "npm run dev -w api",
+    "build": "npm run build -w shared && npm run build -w api",
+    "typecheck": "npm run typecheck -w shared && npm run typecheck -w api",
+    "test": "npm test -w api",
+    "migrate": "npm run migrate -w api",
+    "seed": "npm run seed -w api"
+  },
+  "engines": { "node": ">=20" }
+}

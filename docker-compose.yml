@@ -1,0 +1,13 @@
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: driver_logbook
+      MYSQL_USER: logbook
+      MYSQL_PASSWORD: logbook
+    command: ["--default-time-zone=+00:00", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
+    ports: ["3307:3306"]
+    volumes: [mysql-data:/var/lib/mysql, ./docker/mysql-init:/docker-entrypoint-initdb.d]
+volumes:
+  mysql-data:

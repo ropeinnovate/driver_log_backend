@@ -1,0 +1,12 @@
+# Railway runs the API only (the web app is on Vercel, which forwards /api here).
+# Built from the Dockerfile's default (last) stage, "api". Set MIGRATE_ON_BOOT=true
+# on the service so the API applies migrations before it starts, as Flexr does.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+startCommand = "node dist/server.js"
+healthcheckPath = "/api/health"
+healthcheckTimeout = 60
+restartPolicyType = "ON_FAILURE"
