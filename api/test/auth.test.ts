@@ -15,6 +15,26 @@ describe('auth', () => {
     expect((await a.get('/api/auth/me')).status).toBe(200);
   });
 
+  it('lets admins, and only admins, log in with their email', async () => {
+    const admin = await makeAdmin();
+    await db('users').where({ id: admin.id }).update({ email: 'Boss@Example.com' });
+    const ok = await agent().post('/api/auth/login').send({ phone: ' boss@example.COM ', password: 'Password1' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.user.role).toBe('super_admin');
+    expect((await agent().post('/api/auth/login').send({ phone: 'boss@example.com', password: 'wrong1234' })).status).toBe(401);
+
+    const c = await makeClient();
+    const d = await makeDriver(c, await makeVehicle(c));
+    await db('users').where({ phone: d.phone }).update({ email: 'driver@example.com' });
+    expect((await agent().post('/api/auth/login').send({ phone: 'driver@example.com', password: 'Password1' })).status).toBe(401);
+
+    // Two admins sharing an email: neither can use it, the phone still works
+    const other = await makeAdmin('admin');
+    await db('users').where({ id: other.id }).update({ email: 'boss@example.com' });
+    expect((await agent().post('/api/auth/login').send({ phone: 'boss@example.com', password: 'Password1' })).status).toBe(401);
+    expect((await agent().post('/api/auth/login').send({ phone: admin.local, password: 'Password1' })).status).toBe(200);
+  });
+
   it('rejects a wrong password with a generic message, and an unknown phone the same way', async () => {
     const c = await makeClient();
     const d = await makeDriver(c, null);

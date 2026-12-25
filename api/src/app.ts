@@ -72,6 +72,8 @@ export function createApp() {
 
   app.use('/api', api);
   if (env.WEB_DIST_DIR) serveWebApp(app, path.resolve(env.WEB_DIST_DIR));
+  // API-only deploys (Railway): anyone opening the bare address is sent to the web app
+  else app.get('/', (_req, res) => res.redirect(302, env.APP_URL));
   app.use(notFoundHandler);
   app.use(errorHandler);
   return app;
