@@ -40,7 +40,7 @@ async function main() {
       const { otp, expiresAt } = await issueOneTimePassword(db, id);
       await db('audit_log').insert({ action: 'user.create_admin_cli', entity_type: 'user', entity_id: String(id), after: JSON.stringify({ name: values.name, phone, role: values.role }) });
       console.log(`${values.role === 'super_admin' ? 'Super admin' : 'Admin'} created (id ${id}). One-time password: ${otp}  (expires ${expiresAt.toISOString()})`);
-      console.log('Log in with the phone number and this password; you will be asked to set a new one.');
+      console.log(`Log in with the phone number${values.email ? ' or email' : ''} and this password; you will be asked to set a new one.`);
       break;
     }
     default:

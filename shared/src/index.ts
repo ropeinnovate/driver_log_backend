@@ -77,8 +77,9 @@ export const passwordInput = z
 
 // ---------------------------------------------------------------- auth
 
+/** Drivers log in with their phone number; admins may use their email instead. */
 export const loginRequest = z.object({
-  phone: phoneInput,
+  phone: z.string().trim().min(3, 'Enter your phone number or email').max(190),
   password: z.string().min(1, 'Enter your password').max(128),
 });
 export type LoginRequest = z.infer<typeof loginRequest>;

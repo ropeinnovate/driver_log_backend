@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { agent, loginAs, makeAdmin, makeClient, makeDriver, makeVehicle, resetDb, uuid } from './helpers.js';
 import { todayLocal } from '../src/lib/time.js';
+import { env } from '../src/config/env.js';
 
 describe('access control on the API', () => {
   beforeEach(resetDb);
@@ -86,5 +87,12 @@ describe('access control on the API', () => {
       expect((await d.get(url)).headers['cache-control'], url).toBe('no-store');
     }
     expect((await agent().get('/api/me/today')).headers['cache-control']).toBe('no-store'); // errors too
+  });
+
+  it('sends visitors of the bare API address to the web app', async () => {
+    const res = await agent().get('/');
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe(env.APP_URL);
+    expect((await agent().get('/nope')).status).toBe(404);
   });
 });

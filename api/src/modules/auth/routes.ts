@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
-import { loginRequest, setPasswordRequest } from '@logbook/shared';
+import { ADMIN_ROLES, loginRequest, setPasswordRequest } from '@logbook/shared';
 import { db } from '../../db/knex.js';
 import { env, isTest } from '../../config/env.js';
 import { DUMMY_HASH, hashPassword, newSessionToken, sha256, verifyOneTimePassword, verifyPassword } from '../../lib/crypto.js';
@@ -15,6 +15,19 @@ export const authRouter = Router();
 
 const INVALID = 'Phone number or password is incorrect';
 
+const isEmail = (v: string) => v.includes('@');
+const loginKey = (v: string) => (isEmail(v) ? v.trim().toLowerCase() : v.replace(/\D/g, '').slice(-10));
+
+/** Phone for everyone; email only for admin accounts, and only when exactly one admin has it. */
+async function findLoginUser(identifier: string) {
+  if (isEmail(identifier)) {
+    const rows = await db('users').whereRaw('LOWER(email) = ?', [identifier.trim().toLowerCase()]).whereIn('role', ADMIN_ROLES).limit(2);
+    return rows.length === 1 ? rows[0] : undefined;
+  }
+  const phone = normalisePhone(identifier);
+  return phone ? db('users').where({ phone }).first() : undefined;
+}
+
 // Many drivers can share one mobile-network IP, so the tight limit is per
 // IP + phone, with a loose per-IP ceiling on top.
 const perPhoneLimiter = rateLimit({
@@ -23,7 +36,7 @@ const perPhoneLimiter = rateLimit({
   standardHeaders: 'draft-7',
   legacyHeaders: false,
   skip: () => isTest,
-  keyGenerator: (req) => `${req.ip}|${String(req.body?.phone ?? '').replace(/\D/g, '').slice(-10)}`,
+  keyGenerator: (req) => `${req.ip}|${loginKey(String(req.body?.phone ?? ''))}`,
   message: { error: { code: 'rate_limited', message: 'Too many attempts. Please wait a few minutes.' } },
 });
 const perIpLimiter = rateLimit({
@@ -37,8 +50,7 @@ const perIpLimiter = rateLimit({
 
 authRouter.post('/login', perIpLimiter, perPhoneLimiter, async (req, res) => {
   const body = parseBody(loginRequest, req);
-  const phone = normalisePhone(body.phone);
-  const user = phone ? await db('users').where({ phone }).first() : undefined;
+  const user = await findLoginUser(body.phone);
 
   if (!user || !user.active) {
     await verifyPassword(body.password, DUMMY_HASH); // keep timing similar
