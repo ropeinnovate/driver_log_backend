@@ -11,5 +11,8 @@
     "migrate": "npm run migrate -w api",
     "seed": "npm run seed -w api"
   },
-  "engines": { "node": ">=20" }
+  "engines": { "node": ">=20" },
+  "devDependencies": {
+    "railway": "3.26.0"
+  }
 }

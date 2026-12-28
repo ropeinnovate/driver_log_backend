@@ -23,7 +23,9 @@ Browsers only ever talk to the Vercel address. Vercel forwards `/api/*` to Railw
    - `OTP_SECRET`: a random value (`openssl rand -hex 32`)
    - `APP_URL`: the Vercel address (it goes in one-time-password messages)
    - `SMS_PROVIDER=nigeriabulksms` with `NIGERIA_BULK_SMS_*`, and `EMAIL_PROVIDER=zeptomail` with `ZEPTOMAIL_TOKEN`, `ZEPTOMAIL_FROM_ADDRESS`, `ZEPTOMAIL_FROM_NAME=Driver Logbook`
-3. `railway domain` for the API's public address, then `railway up` (builds the Dockerfile's `api` image).
+3. `railway domain` for the API's public address.
+4. Connect the api service to GitHub: `railway service source connect --repo ropeinnovate/driver_log_backend --branch main --service api`. From then on, every merge to `main` deploys; nothing is deployed from a laptop.
+5. Service settings (Dockerfile build, start command, `/api/health` check) live in `.railway/railway.ts`. After changing that file, `npm ci` in the backend repo, then `railway config plan` to preview and `railway config apply` to put it on the service. Environment variables are not in the file: they stay in the Railway dashboard.
 
 **Vercel (web app)**, from `driver-logbook/` (the repo root, so the build can use `shared/`):
 
@@ -32,7 +34,8 @@ Browsers only ever talk to the Vercel address. Vercel forwards `/api/*` to Railw
 3. Set `APP_URL` on Railway to the Vercel address.
 
 **First account:** a super admin, who then adds everyone else:
-`railway ssh -- node dist/db/cli.js create-admin --name "Full Name" --phone 0803...`
+`railway ssh -- node dist/db/cli.js create-admin --name "Full Name" --phone 0803... --email name@example.com`
+(`railway ssh` needs an SSH key registered with `railway ssh keys add`; remove it afterwards.)
 It prints a one-time password; log in on the Vercel address with it and set a new password.
 
 Super admins upload clients, vehicles and drivers, and manage admins. Ordinary admins do everything else, including uploading paper logs.
