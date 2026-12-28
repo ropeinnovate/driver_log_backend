@@ -1,12 +1,12 @@
 # Backend: fixes to review
 
-Two bugs that affect odometer readings, one search bug, and one idea. Nothing here has been changed in the backend yet; please review the approach first.
+Two bugs that affect odometer readings, one search bug, and one idea. Fixes 1 to 3 are now applied in the backend, with the tests below; item 4 still needs a decision.
 
 | # | Item | Type | Status |
 | --- | --- | --- | --- |
-| 1 | A wrong odometer reading stays on the vehicle after an admin corrects it | Bug | Reproduced; tested fix below |
-| 2 | The "Odometer mismatch" flag stays on after the cause is corrected | Bug | Reproduced; same fix |
-| 3 | Searching for a plate without its hyphens finds nothing | Bug | Reproduced; tested fix below |
+| 1 | A wrong odometer reading stays on the vehicle after an admin corrects it | Bug | Fixed (`api/test/odometer-fix.test.ts`) |
+| 2 | The "Odometer mismatch" flag stays on after the cause is corrected | Bug | Fixed (same tests) |
+| 3 | Searching for a plate without its hyphens finds nothing | Bug | Fixed (`api/test/plate-search.test.ts`) |
 | 4 | Fuel figures that cannot be right are not flagged | Idea | Needs a decision |
 
 The proposed fix for 1 and 2 changes two files and needs no migration, no API change and no frontend change. It was tested on a separate copy of `main` (`f079ee6`): 5 of the 8 new tests fail on the current code, and all 46 tests (38 existing, 8 new) pass with the fix.
