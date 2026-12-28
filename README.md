@@ -24,4 +24,4 @@ Roles: **super admins** bulk-upload clients, vehicles and drivers and manage adm
 
 ## Deploy
 
-Railway builds the `Dockerfile` (`railway.toml`) and the API migrates the database at start-up. The web app on Vercel forwards `/api/*` here. Settings and steps: [docs/DEPLOY.md](docs/DEPLOY.md). API reference: [docs/API.md](docs/API.md).
+Railway builds the `Dockerfile` (settings in `.railway/railway.ts`) and the API migrates the database at start-up. The web app on Vercel forwards `/api/*` here. Settings and steps: [docs/DEPLOY.md](docs/DEPLOY.md). API reference: [docs/API.md](docs/API.md).

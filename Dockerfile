@@ -1,4 +1,4 @@
-# The Driver Logbook API. Railway builds this (see railway.toml).
+# The Driver Logbook API. Railway builds this (see .railway/railway.ts).
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
