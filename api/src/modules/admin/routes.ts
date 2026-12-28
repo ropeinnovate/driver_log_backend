@@ -1,3 +1,4 @@
+import type { Knex } from 'knex';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
@@ -38,6 +39,12 @@ const listQuery = z.object({
   pageSize: z.coerce.number().int().min(1).max(2000).default(50),
 });
 const like = (s: string) => `%${s.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+/** Matches a plate typed with or without its hyphens: "lnd101" finds LND-101-AA. */
+const orPlateLike = (w: Knex.QueryBuilder, q: string) => {
+  const plate = normalisePlate(q).replaceAll('-', '');
+  if (plate) w.orWhereRaw("REPLACE(v.plate_number, '-', '') LIKE ?", [like(plate)]);
+};
 
 function requirePhone(input: string) {
   const phone = normalisePhone(input);
@@ -133,7 +140,7 @@ const vehicleSelect = () =>
 adminRouter.get('/vehicles', async (req, res) => {
   const f = parseQuery(listQuery.extend({ unassigned: z.enum(['true', 'false']).optional() }), req);
   const q = vehicleSelect();
-  if (f.q) q.where((w) => w.whereRaw('v.plate_number LIKE ?', [like(normalisePlate(f.q!))]).orWhereRaw('u.name LIKE ?', [like(f.q!)]));
+  if (f.q) q.where((w) => orPlateLike(w.whereRaw('u.name LIKE ?', [like(f.q!)]), f.q!));
   if (f.clientId) q.where('v.client_id', f.clientId);
   if (f.active !== 'all') q.where('v.active', f.active === 'true');
   if (f.unassigned === 'true') q.whereNull('d.user_id');
@@ -243,7 +250,8 @@ async function listUsers(req: Request, role?: 'driver' | 'admin') {
   if (f.q) {
     const digits = f.q.replace(/\D/g, '');
     q.where((w) => {
-      w.whereRaw('u.name LIKE ?', [like(f.q!)]).orWhereRaw('d.staff_id LIKE ?', [like(f.q!)]).orWhereRaw('v.plate_number LIKE ?', [like(normalisePlate(f.q!))]);
+      w.whereRaw('u.name LIKE ?', [like(f.q!)]).orWhereRaw('d.staff_id LIKE ?', [like(f.q!)]);
+      orPlateLike(w, f.q!);
       if (digits.length >= 4) w.orWhereRaw('u.phone LIKE ?', [like(digits.replace(/^0/, ''))]);
     });
   }

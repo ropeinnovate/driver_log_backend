@@ -19,7 +19,7 @@ import { iso } from '../../lib/time.js';
 import { parseBody, parseQuery } from '../../middleware/validate.js';
 import { audit, diff } from '../audit/audit.js';
 import { mapLog, mapTrip, num } from '../logs/mappers.js';
-import { bumpVehicleOdometer, loadLog, recomputeLog } from '../logs/service.js';
+import { bumpVehicleOdometer, loadLog, logReading, lowerVehicleOdometer, recheckMismatch, recomputeLog } from '../logs/service.js';
 import { applyLogFilters, applyTripFilters } from './trip-filter.js';
 
 export const reportsRouter = Router();
@@ -306,10 +306,15 @@ reportsRouter.patch('/trips/:id', async (req, res) => {
       changes as Record<string, unknown>,
     );
     if (!d.changed) return;
+    const readingBefore = await logReading(trx, logId);
     await trx('trips').where({ id }).update(Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined)));
     await recomputeLog(trx, logId);
     const log = await trx('daily_logs').where({ id: logId }).first('vehicle_id', 'status');
-    if (log.status === 'submitted') await bumpVehicleOdometer(trx, log.vehicle_id, logId);
+    if (log.status === 'submitted') {
+      await bumpVehicleOdometer(trx, log.vehicle_id, logId);
+      await lowerVehicleOdometer(trx, log.vehicle_id, logId, readingBefore);
+    }
+    await recheckMismatch(trx, log.vehicle_id, logId, false);
     await audit(trx, req, { action: 'trip.corrected', entityType: 'trip', entityId: id, before: d.before, after: { ...d.after, reason: body.reason } });
   });
   res.json({ log: await loadLog(logId) });
@@ -333,9 +338,12 @@ reportsRouter.patch('/logs/:id', async (req, res) => {
     const update = Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined));
     if (body.status === 'submitted' && log.status !== 'submitted') update.submitted_at = new Date();
     if (body.status === 'open') update.submitted_at = null;
+    const readingBefore = await logReading(trx, id);
     await trx('daily_logs').where({ id }).update(update);
     await recomputeLog(trx, id);
     if ((body.status ?? log.status) === 'submitted') await bumpVehicleOdometer(trx, log.vehicle_id, id);
+    if (log.status === 'submitted') await lowerVehicleOdometer(trx, log.vehicle_id, id, readingBefore);
+    await recheckMismatch(trx, log.vehicle_id, id, body.odometerStart !== undefined && body.odometerStart !== log.odometer_start);
     await audit(trx, req, {
       action: body.status === 'open' && log.status === 'submitted' ? 'log.reopened' : 'log.corrected',
       entityType: 'daily_log',

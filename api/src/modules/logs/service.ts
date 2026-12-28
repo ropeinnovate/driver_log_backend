@@ -77,3 +77,36 @@ export async function bumpVehicleOdometer(trx: Trx, vehicleId: number, logId: st
     .where((q) => q.whereNull('last_odometer_km').orWhere('last_odometer_km', '<', reading))
     .update({ last_odometer_km: reading });
 }
+
+/** The reading a log leaves on the vehicle: its highest end km, or its odometer start if it has no trips. */
+export async function logReading(trx: Trx, logId: string): Promise<number> {
+  const trip = await trx('trips').where({ daily_log_id: logId }).max({ m: 'end_km' }).first();
+  const log = await trx('daily_logs').where({ id: logId }).first('odometer_start');
+  return Math.max(trip?.m ?? 0, log?.odometer_start ?? 0);
+}
+
+/**
+ * After an admin corrects or reopens a submitted log. `before` is the log's reading before the change.
+ * If the vehicle's reading came from this log and no longer holds, the vehicle takes the reading
+ * of its latest submitted log. A reading typed on the vehicle by an admin is left alone.
+ */
+export async function lowerVehicleOdometer(trx: Trx, vehicleId: number, logId: string, before: number) {
+  const log = await trx('daily_logs').where({ id: logId }).first('status');
+  if (log.status === 'submitted' && (await logReading(trx, logId)) >= before) return;
+  const vehicle = await trx('vehicles').where({ id: vehicleId }).forUpdate().first('last_odometer_km');
+  if (vehicle?.last_odometer_km !== before) return;
+  const latest = await trx('daily_logs').where({ vehicle_id: vehicleId, status: 'submitted' }).orderBy([{ column: 'log_date', order: 'desc' }, { column: 'submitted_at', order: 'desc' }]).first('id');
+  if (latest) await trx('vehicles').where({ id: vehicleId }).update({ last_odometer_km: await logReading(trx, latest.id) });
+}
+
+/** After an admin correction: checks the odometer mismatch again on the vehicle's next log, and on this one if its start changed. */
+export async function recheckMismatch(trx: Trx, vehicleId: number, logId: string, startChanged: boolean) {
+  const log = await trx('daily_logs').where({ id: logId }).first('id', 'log_date', 'odometer_start');
+  const next = await trx('daily_logs').where({ vehicle_id: vehicleId }).where('log_date', '>', log.log_date).orderBy('log_date').first('id', 'log_date', 'odometer_start');
+  for (const l of [startChanged ? log : null, next]) {
+    if (!l) continue;
+    const previous = await trx('daily_logs').where({ vehicle_id: vehicleId }).where('log_date', '<', l.log_date).orderBy('log_date', 'desc').first('id');
+    if (!previous) continue; // the vehicle's first log: nothing to compare with
+    await trx('daily_logs').where({ id: l.id }).update({ odometer_mismatch: (await logReading(trx, previous.id)) !== l.odometer_start });
+  }
+}
