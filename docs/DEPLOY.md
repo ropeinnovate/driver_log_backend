@@ -21,7 +21,8 @@ Browsers only ever talk to the Vercel address. Vercel forwards `/api/*` to Railw
    - `DB_HOST=${{MySQL.MYSQLHOST}}`, `DB_PORT=${{MySQL.MYSQLPORT}}`, `DB_USER=${{MySQL.MYSQLUSER}}`, `DB_PASSWORD=${{MySQL.MYSQLPASSWORD}}`, `DB_NAME=${{MySQL.MYSQLDATABASE}}`
    - `DB_SSL=true`, `DB_SSL_VERIFY=false`: encrypted over Railway's private network; its MySQL certificate is self-signed
    - `OTP_SECRET`: a random value (`openssl rand -hex 32`)
-   - `APP_URL`: the Vercel address (it goes in one-time-password messages)
+   - `APP_URL`: the Vercel address (it goes in one-time-password messages, and in the photo links in exports)
+   - `S3_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`: the private bucket for odometer photos. Give the key only `s3:PutObject` and `s3:GetObject` on that bucket, and keep "Block all public access" on. The API does not start without them
    - `SMS_PROVIDER=nigeriabulksms` with `NIGERIA_BULK_SMS_*`, and `EMAIL_PROVIDER=zeptomail` with `ZEPTOMAIL_TOKEN`, `ZEPTOMAIL_FROM_ADDRESS`, `ZEPTOMAIL_FROM_NAME=Driver Logbook`
 3. `railway domain` for the API's public address.
 4. Connect the api service to GitHub: `railway service source connect --repo ropeinnovate/driver_log_backend --branch main --service api`. From then on, every merge to `main` deploys; nothing is deployed from a laptop.

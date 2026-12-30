@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { stringify } from 'csv-stringify';
+import type { Request } from 'express';
+import type { Knex } from 'knex';
 import {
   TANK_LABELS,
   adminLogPatch,
@@ -11,6 +12,7 @@ import {
   type AdminTripRow,
   type SummaryResponse,
   type SummaryRow,
+  type TripFlag,
 } from '@logbook/shared';
 import { db } from '../../db/knex.js';
 import { env } from '../../config/env.js';
@@ -18,8 +20,10 @@ import { badRequest, notFound } from '../../lib/errors.js';
 import { iso } from '../../lib/time.js';
 import { parseBody, parseQuery } from '../../middleware/validate.js';
 import { audit, diff } from '../audit/audit.js';
-import { mapLog, mapTrip, num } from '../logs/mappers.js';
-import { bumpVehicleOdometer, loadLog, logReading, lowerVehicleOdometer, recheckMismatch, recomputeLog } from '../logs/service.js';
+import { mapLog, mapTrip, num, tripFlags, workMinutes } from '../logs/mappers.js';
+import { sendPhoto } from '../photos/photos.js';
+import { bumpVehicleOdometer, loadLog, logReading, lowerVehicleOdometer, recheckMismatch, recomputeLog, withPhotos } from '../logs/service.js';
+import { XLSX_MAX_ROWS, sendTable } from './export.js';
 import { applyLogFilters, applyTripFilters } from './trip-filter.js';
 
 export const reportsRouter = Router();
@@ -77,7 +81,7 @@ function decodeCursor(cursor: string): [string, Date, string] {
 reportsRouter.get('/trips', async (req, res) => {
   const filters = parseQuery(tripFilters, req);
   const { cursor, limit } = parseQuery(pageQuery, req);
-  const q = applyTripFilters(tripBaseQuery(), filters)
+  const q = withPhotos(applyTripFilters(tripBaseQuery(), filters))
     .select(tripColumns)
     .orderBy([
       { column: 't.log_date', order: 'desc' },
@@ -105,66 +109,65 @@ const dateTimeFmt = new Intl.DateTimeFormat('en-GB', {
   hourCycle: 'h23',
 });
 
-/** Stops spreadsheet apps from running a typed value like "=HYPERLINK(...)" as a formula. */
-const safeText = (v: string | null | undefined) => (v && /^[=+\-@\t\r]/.test(v) ? `'${v}` : (v ?? ''));
+const hours = (min: number | null | undefined) => (min == null ? null : Math.round((min / 60) * 100) / 100);
+const litres = (v: unknown) => (v == null ? null : Math.round(Number(v) * 100) / 100);
+const time = (d: Date | null) => (d ? timeFmt.format(d) : null);
+const dateTime = (d: Date | null) => (d ? dateTimeFmt.format(d).replace(',', '') : null);
+/** Opens the photo for an admin who is logged in. */
+const photoLink = (id: string | null) => (id ? `${env.APP_URL.replace(/\/$/, '')}/api/admin/photos/${id}` : null);
 
-const EXPORT_COLUMNS = [
-  'Date', 'Driver', 'Staff ID', 'Vehicle', 'Client', 'Time', 'From', 'To', 'Purpose',
-  'Start km', 'End km', 'Distance km', 'Fuel bought (L)', 'Fuel used (L)', 'Tank level',
-  'Confirmed at', 'Log status', 'Source', 'Flags',
-];
+const FLAG_TEXT: Record<TripFlag, (r: any) => string> = {
+  unrecorded_km: (r) => `${r.gap_km} km not recorded before this trip`,
+  reading_went_back: (r) => `reading went back ${-r.gap_km} km`,
+  too_fast: () => 'too many km for the time',
+  photo_reused: () => 'photo used before',
+};
 
-/** Streams the filtered trips as CSV; memory stays flat however many rows match. */
-reportsRouter.get('/trips/export.csv', async (req, res) => {
+const formatOf = (req: Request) => (req.path.endsWith('.xlsx') ? 'xlsx' : 'csv');
+
+/** Streams the query's rows through a mapper, and stops the query when the download is cancelled. */
+async function* streamRows(q: Knex.QueryBuilder, map: (r: any) => (string | number | null)[]) {
+  const stream = q.stream();
+  try {
+    for await (const r of stream as AsyncIterable<any>) yield map(r);
+  } finally {
+    stream.destroy();
+  }
+}
+
+async function assertFitsExcel(q: Knex.QueryBuilder) {
+  const row: any = await q.count({ n: '*' }).first();
+  if (Number(row?.n) > XLSX_MAX_ROWS) throw badRequest('Too many rows for one Excel file. Choose a shorter period, or export as CSV.');
+}
+
+/** The filtered trips, exactly as the trip list shows them. */
+reportsRouter.get(['/trips/export.csv', '/trips/export.xlsx'], async (req, res) => {
   const filters = parseQuery(tripFilters, req);
-  const name = `trips_${filters.dateFrom ?? 'all'}_${filters.dateTo ?? 'all'}.csv`.replace(/[^\w.-]/g, '_');
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
-  res.write('\uFEFF'); // BOM so Excel reads UTF-8
-
-  const csv = stringify({ header: true, columns: EXPORT_COLUMNS });
-  csv.pipe(res);
-  const stream = applyTripFilters(tripBaseQuery(), filters)
+  const format = formatOf(req);
+  if (format === 'xlsx') await assertFitsExcel(applyTripFilters(tripBaseQuery(), filters));
+  const q = applyTripFilters(tripBaseQuery(), filters)
     .select(tripColumns)
     .orderBy([
       { column: 't.log_date', order: 'desc' },
       { column: 't.trip_time', order: 'desc' },
       { column: 't.id', order: 'desc' },
-    ])
-    .stream();
-  req.on('close', () => stream.destroy());
-  try {
-    for await (const r of stream as AsyncIterable<any>) {
-      const flags = [r.start_km_mismatch ? 'start km mismatch' : '', r.odometer_mismatch ? 'odometer mismatch' : ''].filter(Boolean).join('; ');
-      const ok = csv.write([
-        r.log_date,
-        safeText(r.driver_name),
-        safeText(r.staff_id),
-        r.plate_number,
-        safeText(r.client_name),
-        timeFmt.format(new Date(r.trip_time)),
-        safeText(r.from_location),
-        safeText(r.to_location),
-        safeText(r.purpose),
-        r.start_km,
-        r.end_km,
-        r.distance_km,
-        r.fuel_bought_l == null ? '' : Number(r.fuel_bought_l).toFixed(2),
-        Number(r.fuel_used_l).toFixed(2),
-        TANK_LABELS[r.tank_eighths] ?? r.tank_eighths,
-        dateTimeFmt.format(new Date(r.confirmed_at)),
-        r.log_status,
-        r.source,
-        flags,
-      ]);
-      if (!ok) await new Promise((resolve) => csv.once('drain', resolve));
-    }
-    csv.end();
-  } catch (err) {
-    req.log?.error({ err }, 'export failed');
-    csv.destroy();
-    res.destroy();
-  }
+    ]);
+  await sendTable(req, res, format, {
+    name: `trips_${filters.dateFrom ?? 'all'}_${filters.dateTo ?? 'all'}`,
+    columns: [
+      'Date', 'Driver', 'Staff ID', 'Vehicle', 'Client', 'Start time', 'End time', 'Hours', 'From', 'To', 'Purpose',
+      'Start km', 'End km', 'Distance km', 'Fuel bought (L)', 'Fuel used (L)', 'Tank level',
+      'Confirmed at', 'Log status', 'Source', 'Flags', 'Start photo', 'End photo',
+    ],
+    rows: streamRows(q, (r) => [
+      r.log_date, r.driver_name, r.staff_id, r.plate_number, r.client_name,
+      time(r.trip_time), time(r.end_time), hours(r.duration_min), r.from_location, r.to_location, r.purpose,
+      r.start_km, r.end_km, r.distance_km, litres(r.fuel_bought_l), litres(r.fuel_used_l), TANK_LABELS[r.tank_eighths] ?? r.tank_eighths,
+      dateTime(r.confirmed_at), r.log_status, r.source,
+      [...tripFlags(r).map((f) => FLAG_TEXT[f](r)), ...(r.odometer_mismatch ? ['odometer mismatch at the start of the day'] : [])].join('; '),
+      photoLink(r.start_photo_id), photoLink(r.end_photo_id),
+    ]),
+  });
 });
 
 // ---------------------------------------------------------------- summary
@@ -197,6 +200,7 @@ reportsRouter.get('/reports/summary', async (req, res) => {
       db.raw('COALESCE(SUM(t.distance_km), 0) as total_km'),
       db.raw('COALESCE(SUM(t.fuel_bought_l), 0) as fuel_bought'),
       db.raw('COALESCE(SUM(t.fuel_used_l), 0) as fuel_used'),
+      db.raw('COALESCE(SUM(t.duration_min), 0) as driving_min'),
     )
     .groupByRaw(keyExpr)
     .orderByRaw(groupBy === 'driver' || groupBy === 'vehicle' ? 'grp_label asc' : 'grp_key desc')
@@ -210,6 +214,7 @@ reportsRouter.get('/reports/summary', async (req, res) => {
     totalKm: num(r.total_km),
     fuelBoughtL: Math.round(num(r.fuel_bought) * 100) / 100,
     fuelUsedL: Math.round(num(r.fuel_used) * 100) / 100,
+    drivingMin: num(r.driving_min),
   }));
 
   const totalsRow: any = await applyTripFilters(db('trips as t').join('daily_logs as l', 'l.id', 't.daily_log_id'), filters)
@@ -219,6 +224,7 @@ reportsRouter.get('/reports/summary', async (req, res) => {
       db.raw('COALESCE(SUM(t.distance_km), 0) as total_km'),
       db.raw('COALESCE(SUM(t.fuel_bought_l), 0) as fuel_bought'),
       db.raw('COALESCE(SUM(t.fuel_used_l), 0) as fuel_used'),
+      db.raw('COALESCE(SUM(t.duration_min), 0) as driving_min'),
     );
   const body: SummaryResponse = {
     groupBy,
@@ -229,6 +235,7 @@ reportsRouter.get('/reports/summary', async (req, res) => {
       totalKm: num(totalsRow?.total_km),
       fuelBoughtL: Math.round(num(totalsRow?.fuel_bought) * 100) / 100,
       fuelUsedL: Math.round(num(totalsRow?.fuel_used) * 100) / 100,
+      drivingMin: num(totalsRow?.driving_min),
     },
   };
   res.json(body);
@@ -270,7 +277,46 @@ reportsRouter.get('/logs', async (req, res) => {
   });
 });
 
+/** The filtered daily logs, one row per driver per day. */
+reportsRouter.get(['/logs/export.csv', '/logs/export.xlsx'], async (req, res) => {
+  const filters = parseQuery(tripFilters, req);
+  const format = formatOf(req);
+  if (format === 'xlsx') await assertFitsExcel(applyLogFilters(db('daily_logs as l'), filters));
+  const q = applyLogFilters(
+    db('daily_logs as l')
+      .join('users as u', 'u.id', 'l.driver_id')
+      .leftJoin('drivers as d', 'd.user_id', 'l.driver_id')
+      .join('vehicles as v', 'v.id', 'l.vehicle_id')
+      .join('clients as c', 'c.id', 'l.client_id')
+      .select('l.*', 'u.name as driver_name', 'd.staff_id', 'v.plate_number', 'c.name as client_name'),
+    filters,
+  ).orderBy([
+    { column: 'l.log_date', order: 'desc' },
+    { column: 'l.id', order: 'desc' },
+  ]);
+  await sendTable(req, res, format, {
+    name: `daily-logs_${filters.dateFrom ?? 'all'}_${filters.dateTo ?? 'all'}`,
+    columns: [
+      'Date', 'Driver', 'Staff ID', 'Vehicle', 'Client', 'Odometer start', 'Trips', 'Distance km',
+      'Work started', 'Work ended', 'Working hours', 'Driving hours', 'Fuel bought (L)', 'Fuel used (L)',
+      'Vehicle condition', 'Remarks', 'Status', 'Submitted at', 'Source', 'Flags',
+    ],
+    rows: streamRows(q, (r) => [
+      r.log_date, r.driver_name, r.staff_id, r.plate_number, r.client_name, r.odometer_start, r.trip_count, r.total_km,
+      dateTime(r.work_start), dateTime(r.work_end), hours(workMinutes(r)), hours(r.driving_min), litres(r.total_fuel_bought_l), litres(r.total_fuel_used_l),
+      r.vehicle_condition, r.remarks, r.status, dateTime(r.submitted_at), r.source,
+      [
+        r.flagged_trip_count ? `${r.flagged_trip_count} flagged trip${r.flagged_trip_count > 1 ? 's' : ''}` : '',
+        r.odometer_mismatch ? 'odometer mismatch at the start of the day' : '',
+        r.late_submit ? 'submitted late' : '',
+      ].filter(Boolean).join('; '),
+    ]),
+  });
+});
+
 const uuidParam = z.string().uuid();
+
+reportsRouter.get('/photos/:id', (req, res) => sendPhoto(req, res));
 
 reportsRouter.get('/logs/:id', async (req, res) => {
   const log = await loadLog(uuidParam.parse(req.params.id));
@@ -290,9 +336,13 @@ reportsRouter.patch('/trips/:id', async (req, res) => {
     logId = trip.daily_log_id;
     const startKm = body.startKm ?? trip.start_km;
     const endKm = body.endKm ?? trip.end_km;
+    const tripTime = body.tripTime ? new Date(body.tripTime) : trip.trip_time;
+    const endTime = body.endTime ? new Date(body.endTime) : trip.end_time;
+    if (endTime && endTime < tripTime) throw badRequest('End time cannot be before the start time', { endTime: 'Before the start time' });
     if (endKm < startKm) throw badRequest('End km cannot be lower than start km', { endKm: 'Lower than start km' });
     const changes = {
       trip_time: body.tripTime ? new Date(body.tripTime) : undefined,
+      end_time: body.endTime ? new Date(body.endTime) : undefined,
       from_location: body.fromLocation,
       to_location: body.toLocation,
       purpose: body.purpose,
@@ -314,7 +364,7 @@ reportsRouter.patch('/trips/:id', async (req, res) => {
       await bumpVehicleOdometer(trx, log.vehicle_id, logId);
       await lowerVehicleOdometer(trx, log.vehicle_id, logId, readingBefore);
     }
-    await recheckMismatch(trx, log.vehicle_id, logId, false);
+    await recheckMismatch(trx, log.vehicle_id, logId, false, readingBefore);
     await audit(trx, req, { action: 'trip.corrected', entityType: 'trip', entityId: id, before: d.before, after: { ...d.after, reason: body.reason } });
   });
   res.json({ log: await loadLog(logId) });
@@ -338,12 +388,13 @@ reportsRouter.patch('/logs/:id', async (req, res) => {
     const update = Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined));
     if (body.status === 'submitted' && log.status !== 'submitted') update.submitted_at = new Date();
     if (body.status === 'open') update.submitted_at = null;
+    if (body.odometerStart !== undefined) update.odometer_start_auto = false;
     const readingBefore = await logReading(trx, id);
     await trx('daily_logs').where({ id }).update(update);
     await recomputeLog(trx, id);
     if ((body.status ?? log.status) === 'submitted') await bumpVehicleOdometer(trx, log.vehicle_id, id);
     if (log.status === 'submitted') await lowerVehicleOdometer(trx, log.vehicle_id, id, readingBefore);
-    await recheckMismatch(trx, log.vehicle_id, id, body.odometerStart !== undefined && body.odometerStart !== log.odometer_start);
+    await recheckMismatch(trx, log.vehicle_id, id, body.odometerStart !== undefined && body.odometerStart !== log.odometer_start, readingBefore);
     await audit(trx, req, {
       action: body.status === 'open' && log.status === 'submitted' ? 'log.reopened' : 'log.corrected',
       entityType: 'daily_log',

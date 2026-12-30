@@ -16,7 +16,7 @@ export async function seedDev(knex: Knex) {
     const plates = ['LND-101-AA', 'LND-102-AA', 'LND-103-AA'];
     const vehicleIds: number[] = [];
     for (const [i, plate] of plates.entries()) {
-      const [id] = await trx('vehicles').insert({ plate_number: plate, client_id: clientId, tank_capacity_l: 60, last_odometer_km: 40000 + i * 1000 });
+      const [id] = await trx('vehicles').insert({ plate_number: plate, client_id: clientId, tank_capacity_l: 60, last_odometer_km: 40000 + i * 1000, preset_odometer_km: 40000 + i * 1000 });
       vehicleIds.push(id);
     }
     await trx('users').insert({ name: 'Sade Super Admin', phone: '+2348000000001', email: 'super@example.com', role: 'super_admin', password_hash: hash, must_change_password: false });

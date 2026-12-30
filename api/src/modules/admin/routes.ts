@@ -112,6 +112,41 @@ adminRouter.patch('/clients/:id', async (req, res) => {
   res.json({ ok: true });
 });
 
+/**
+ * For a client made by mistake or no longer needed. Its deactivated drivers and vehicles go with it.
+ * Refused while any of them is active, and always when there are daily logs: those records are kept.
+ */
+adminRouter.delete('/clients/:id', async (req, res) => {
+  const id = idParam.parse(req.params.id);
+  await db.transaction(async (trx) => {
+    const client = await trx('clients').where({ id }).forUpdate().first();
+    if (!client) throw notFound('Client not found');
+    const drivers = await trx('drivers as d').join('users as u', 'u.id', 'd.user_id').where('d.client_id', id).forUpdate().select('u.id', 'u.name', 'd.active');
+    const vehicles = await trx('vehicles').where({ client_id: id }).forUpdate().select('id', 'plate_number as name', 'active');
+    const driverIds = drivers.map((d) => d.id);
+    const vehicleIds = vehicles.map((v) => v.id);
+    const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+    // Also logs made under another client, by a driver or vehicle that has since moved to this one
+    const logs = Number((await trx('daily_logs').where({ client_id: id }).orWhereIn('driver_id', driverIds).orWhereIn('vehicle_id', vehicleIds).count({ n: '*' }).first())!.n);
+    if (logs) throw conflict(`${client.name} cannot be deleted: it has ${plural(logs, 'daily log')}, and trip records are kept.`);
+    const active = [[drivers.filter((d) => d.active).length, 'active driver'], [vehicles.filter((v) => v.active).length, 'active vehicle']] as const;
+    if (active.some(([n]) => n)) {
+      const list = active.filter(([n]) => n).map(([n, word]) => plural(n, word)).join(' and ');
+      throw conflict(`${client.name} cannot be deleted: it still has ${list}. Deactivate them first.`);
+    }
+
+    await trx('odometer_photos').whereIn('driver_id', driverIds).delete();
+    await trx('users').whereIn('id', driverIds).delete(); // their driver profile, sessions and messages go with them
+    await trx('vehicles').whereIn('id', vehicleIds).delete();
+    await trx('clients').where({ id }).delete();
+    // The names are kept here, so earlier entries about them can still be read
+    const names = (list: { id: number; name: string }[]) => list.map(({ id, name }) => ({ id, name }));
+    await audit(trx, req, { action: 'client.deleted', entityType: 'client', entityId: id, before: { name: client.name, drivers: names(drivers), vehicles: names(vehicles) } });
+  });
+  res.json({ ok: true });
+});
+
 // ---------------------------------------------------------------- vehicles
 
 function mapVehicle(r: any): VehicleRow {
@@ -122,6 +157,7 @@ function mapVehicle(r: any): VehicleRow {
     clientName: r.client_name,
     tankCapacityL: Number(r.tank_capacity_l),
     lastOdometerKm: r.last_odometer_km,
+    presetOdometerKm: r.preset_odometer_km,
     active: !!r.active,
     driverId: r.driver_id ?? null,
     driverName: r.driver_name ?? null,
@@ -156,7 +192,7 @@ adminRouter.post('/vehicles', async (req, res) => {
   const id = await db.transaction(async (trx) => {
     if (await trx('vehicles').where({ plate_number: plate }).first('id')) throw conflict(`${plate} already exists`, { plateNumber: 'Already exists' });
     if (!(await trx('clients').where({ id: body.clientId }).first('id'))) throw badRequest('Client not found', { clientId: 'Not found' });
-    const row = { plate_number: plate, client_id: body.clientId, tank_capacity_l: body.tankCapacityL, last_odometer_km: body.lastOdometerKm ?? null };
+    const row = { plate_number: plate, client_id: body.clientId, tank_capacity_l: body.tankCapacityL, last_odometer_km: body.lastOdometerKm ?? null, preset_odometer_km: body.lastOdometerKm ?? null };
     const [id] = await trx('vehicles').insert(row);
     await audit(trx, req, { action: 'vehicle.created', entityType: 'vehicle', entityId: id, after: row });
     return id;
@@ -176,6 +212,8 @@ adminRouter.patch('/vehicles/:id', async (req, res) => {
       tank_capacity_l: body.tankCapacityL,
       last_odometer_km: body.lastOdometerKm ?? undefined,
     };
+    // The form always sends the reading; only a new value counts as the admin setting it
+    if (body.lastOdometerKm != null && body.lastOdometerKm !== before.last_odometer_km) changes.preset_odometer_km = body.lastOdometerKm;
     if (changes.plate_number && (await trx('vehicles').where({ plate_number: changes.plate_number }).whereNot({ id }).first('id')))
       throw conflict(`${changes.plate_number} already exists`, { plateNumber: 'Already exists' });
     if (body.clientId && body.clientId !== before.client_id) {
@@ -404,7 +442,7 @@ adminRouter.get('/audit', async (req, res) => {
   const items: AuditRow[] = parsed.map((r: any) => ({
     id: Number(r.id),
     actorUserId: r.actor_user_id,
-    actorName: r.actor_name,
+    actorName: r.actor_name ?? names.users[String(r.actor_user_id)] ?? null,
     action: r.action,
     entityType: r.entity_type,
     entityId: r.entity_id,
@@ -419,7 +457,7 @@ adminRouter.get('/audit', async (req, res) => {
 });
 
 /** Looks up, for one page of audit rows, the names behind every ID, so the log reads in words. */
-async function auditNames(rows: { entity_type: string; entity_id: string | null; before: any; after: any }[]) {
+async function auditNames(rows: { actor_user_id: number | null; actor_name: string | null; entity_type: string; entity_id: string | null; before: any; after: any }[]) {
   const ids = { users: new Set<string>(), vehicles: new Set<string>(), clients: new Set<string>(), logs: new Set<string>(), trips: new Set<string>() };
   const add = (set: Set<string>, v: unknown) => {
     if (v != null && v !== '') set.add(String(v));
@@ -427,6 +465,7 @@ async function auditNames(rows: { entity_type: string; entity_id: string | null;
   for (const r of rows) {
     const bucket = { user: ids.users, vehicle: ids.vehicles, client: ids.clients, daily_log: ids.logs, trip: ids.trips }[r.entity_type];
     if (bucket) add(bucket, r.entity_id);
+    if (!r.actor_name) add(ids.users, r.actor_user_id);
     for (const side of [r.before, r.after]) {
       if (!side || typeof side !== 'object') continue;
       add(ids.vehicles, side.vehicle_id ?? side.vehicleId);
@@ -442,6 +481,16 @@ async function auditNames(rows: { entity_type: string; entity_id: string | null;
     pick(ids.logs, (l) => db('daily_logs as l').join('users as u', 'u.id', 'l.driver_id').whereIn('l.id', l).select('l.id', 'u.name', 'l.log_date as date')),
     pick(ids.trips, (l) => db('trips as t').join('users as u', 'u.id', 't.driver_id').whereIn('t.id', l).select('t.id', 'u.name', 't.log_date as date')),
   ]);
+  // Not found any more: deleted together with a client, whose own entry kept their names
+  if (users.length < ids.users.size || vehicles.length < ids.vehicles.size || clients.length < ids.clients.size) {
+    for (const row of await db('audit_log').where({ action: 'client.deleted' }).select('entity_id', 'before')) {
+      const gone = typeof row.before === 'string' ? JSON.parse(row.before) : row.before;
+      const keep = (set: Set<string>, found: any[], list: any[] = []) => found.push(...list.filter((x) => set.has(String(x.id))));
+      keep(ids.users, users, gone.drivers);
+      keep(ids.vehicles, vehicles, gone.vehicles);
+      keep(ids.clients, clients, [{ id: row.entity_id, name: gone.name }]);
+    }
+  }
   const toMap = (list: any[]) => Object.fromEntries(list.map((x) => [String(x.id), x.name as string]));
   const names: AuditNames = { users: toMap(users), vehicles: toMap(vehicles), clients: toMap(clients) };
   const subjects = new Map<string, { name: string; date: string | null }>();

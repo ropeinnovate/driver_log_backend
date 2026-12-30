@@ -108,7 +108,7 @@ async function validateVehicles(conn: Db, rows: RawRow[]): Promise<ValidationRes
       planned.push({
         row,
         action: current ? 'update' : 'create',
-        data: { id: current?.id, plate_number: plate, client_id: clientId, tank_capacity_l: capacity, ...(odometer != null ? { last_odometer_km: odometer } : {}) },
+        data: { id: current?.id, plate_number: plate, client_id: clientId, tank_capacity_l: capacity, ...(odometer != null ? { last_odometer_km: odometer, preset_odometer_km: odometer } : {}) },
       });
   });
   return { errors: out.errors, planned };
@@ -246,6 +246,9 @@ async function validatePaperTrips(conn: Db, rows: RawRow[]): Promise<ValidationR
     if (startTank == null || startTank > 8) out.add(row, 'start_tank_eighths', '0 (empty) to 8 (full)');
     const time = (r.time ?? '').trim();
     if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(time)) out.add(row, 'time', 'Use HH:MM (24-hour)');
+    const endTime = (r.end_time ?? '').trim();
+    if (endTime && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(endTime)) out.add(row, 'end_time', 'Use HH:MM (24-hour)');
+    else if (endTime && endTime.padStart(5, '0') < time.padStart(5, '0')) out.add(row, 'end_time', 'Earlier than the start time');
     for (const col of ['from', 'to', 'purpose'] as const) {
       const v = (r[col] ?? '').trim();
       if (!v) out.add(row, col, 'Required');
@@ -286,6 +289,7 @@ async function validatePaperTrips(conn: Db, rows: RawRow[]): Promise<ValidationR
     target.trips.push({
       row,
       trip_time: localDateTimeToUtc(date, time.padStart(5, '0')),
+      end_time: endTime ? localDateTimeToUtc(date, endTime.padStart(5, '0')) : null,
       from_location: r.from.trim(),
       to_location: r.to.trim(),
       purpose: r.purpose.trim(),

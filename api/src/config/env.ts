@@ -59,6 +59,13 @@ const schema = z
     ZEPTOMAIL_FROM_ADDRESS: z.string().email().optional().or(z.literal('')),
     ZEPTOMAIL_FROM_NAME: z.string().default('Driver Logbook'),
 
+    /** Private S3 bucket for odometer photos. Required in production; without it, photos go to PHOTO_DIR on this machine. */
+    S3_BUCKET: z.string().trim().optional(),
+    AWS_REGION: z.string().trim().optional(),
+    AWS_ACCESS_KEY_ID: z.string().trim().optional(),
+    AWS_SECRET_ACCESS_KEY: z.string().trim().optional(),
+    PHOTO_DIR: z.string().default('.photos'),
+
     APP_TIMEZONE: z.string().default('Africa/Lagos'),
 
     /** Serve a built web app from this process too, on one port (to check a production build locally). Unset in deployments: Vercel or nginx serve the web app. */
@@ -77,7 +84,13 @@ const schema = z
         if (!env[k]) ctx.addIssue({ code: 'custom', path: [k], message: `${k} is required when EMAIL_PROVIDER=zeptomail` });
       }
     }
+    if (env.S3_BUCKET) {
+      for (const k of ['AWS_REGION', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'] as const) {
+        if (!env[k]) ctx.addIssue({ code: 'custom', path: [k], message: `${k} is required when S3_BUCKET is set` });
+      }
+    }
     if (env.NODE_ENV === 'production') {
+      if (!env.S3_BUCKET) ctx.addIssue({ code: 'custom', path: ['S3_BUCKET'], message: 'S3_BUCKET is required in production (odometer photos)' });
       if (!env.COOKIE_SECURE) ctx.addIssue({ code: 'custom', path: ['COOKIE_SECURE'], message: 'COOKIE_SECURE must be true in production' });
       if (env.OTP_SECRET.startsWith('dev-only-'))
         ctx.addIssue({ code: 'custom', path: ['OTP_SECRET'], message: 'set OTP_SECRET to a random value in production' });
