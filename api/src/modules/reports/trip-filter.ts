@@ -30,8 +30,8 @@ export function applyTripFilters(qb: Knex.QueryBuilder, f: TripFilters): Knex.Qu
   if (f.tankMax != null) qb.where('t.tank_eighths', '<=', f.tankMax);
   if (f.status) qb.where('l.status', f.status);
   if (f.source) qb.where('l.source', f.source);
-  if (f.flagged === 'true') qb.where((q) => q.where('t.start_km_mismatch', true).orWhere('l.odometer_mismatch', true));
-  if (f.flagged === 'false') qb.where('t.start_km_mismatch', false).where('l.odometer_mismatch', false);
+  if (f.flagged === 'true') qb.where((q) => q.where('t.start_km_mismatch', true).orWhere('t.too_fast', true).orWhere('t.photo_reused', true).orWhere('l.odometer_mismatch', true));
+  if (f.flagged === 'false') qb.where({ 't.start_km_mismatch': false, 't.too_fast': false, 't.photo_reused': false, 'l.odometer_mismatch': false });
   return qb;
 }
 
@@ -50,6 +50,7 @@ export function applyLogFilters(qb: Knex.QueryBuilder, f: TripFilters): Knex.Que
   if (f.fuelBoughtMax != null) qb.where('l.total_fuel_bought_l', '<=', f.fuelBoughtMax);
   if (f.fuelUsedMin != null) qb.where('l.total_fuel_used_l', '>=', f.fuelUsedMin);
   if (f.fuelUsedMax != null) qb.where('l.total_fuel_used_l', '<=', f.fuelUsedMax);
-  if (f.flagged === 'true') qb.where('l.odometer_mismatch', true);
+  if (f.flagged === 'true') qb.where((q) => q.where('l.flagged_trip_count', '>', 0).orWhere('l.odometer_mismatch', true).orWhere('l.late_submit', true));
+  if (f.flagged === 'false') qb.where({ 'l.flagged_trip_count': 0, 'l.odometer_mismatch': false, 'l.late_submit': false });
   return qb;
 }

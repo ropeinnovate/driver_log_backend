@@ -26,8 +26,10 @@ All routes are under `/api`. Request and response shapes are the zod schemas and
 | Method | Path | Notes |
 | --- | --- | --- |
 | GET | `/me/today` | Today's log (or `null`) plus pre-fill values (`TodayResponse`), and any earlier open logs. |
-| PUT | `/me/logs/:id` | Opens or updates the log header (`LogUpsert`). `:id` is a UUID generated on the phone. |
-| PUT | `/me/logs/:id/trips/:tripId` | Adds or updates a trip (`TripUpsert`); this is the Confirm tap. Idempotent. |
+| PUT | `/me/logs/:id` | Opens or updates the log header (`LogUpsert`). `:id` is a UUID generated on the phone. Leave out `odometerStart`, unless the vehicle has no reading yet. |
+| PUT | `/me/photos/:id` | Odometer photo: multipart `file` and `takenAt`. `:id` is a UUID generated on the phone. Idempotent. |
+| GET | `/me/photos/:id` | The driver's own photo (the picture itself). |
+| PUT | `/me/logs/:id/trips/:tripId` | Adds or updates a trip (`TripUpsert`), with its start and end times and both photos already uploaded. Idempotent. |
 | DELETE | `/me/logs/:id/trips/:tripId` | Only while the log is open. |
 | POST | `/me/logs/:id/submit` | `{ vehicleCondition?, remarks?, confirmedAt }`. Locks the log; repeating it is harmless. |
 | GET | `/me/logs?cursor=&limit=` | Own logs, newest first. |
@@ -49,7 +51,9 @@ Filter query parameters, shared by the trip list, summary and export:
 | Method | Path | Notes |
 | --- | --- | --- |
 | GET | `/admin/trips?…&cursor=&limit=` | `Page<AdminTripRow>`, keyset pagination. |
-| GET | `/admin/trips/export.csv?…` | Streams the same rows as CSV. |
+| GET | `/admin/trips/export.csv?…` / `export.xlsx?…` | Streams the same rows as CSV or Excel. |
+| GET | `/admin/logs/export.csv?…` / `export.xlsx?…` | Daily logs with working and driving hours. |
+| GET | `/admin/photos/:id` | An odometer photo (the picture itself). |
 | GET | `/admin/reports/summary?…&groupBy=driver\|vehicle\|day\|week\|month` | `SummaryResponse`. |
 | GET | `/admin/logs?…` / `/admin/logs/:id` | Daily logs. |
 | PATCH | `/admin/trips/:id` | `AdminTripPatch` (`reason` required). Audited with before and after values. |
@@ -60,6 +64,7 @@ Filter query parameters, shared by the trip list, summary and export:
 | Method | Path | Notes |
 | --- | --- | --- |
 | GET/POST/PATCH | `/admin/clients`, `/admin/clients/:id` | |
+| DELETE | `/admin/clients/:id` | Also deletes its deactivated drivers and vehicles. `409` while any is active, or if there are daily logs. |
 | GET/POST/PATCH | `/admin/vehicles`, `/admin/vehicles/:id` | `GET` filters: `q`, `clientId`, `active`, `unassigned`, `page`, `pageSize`. |
 | POST | `/admin/vehicles/:id/deactivate` / `activate` | Deactivating unassigns its driver. |
 | GET/POST/PATCH | `/admin/drivers`, `/admin/drivers/:id` | `POST` creates the driver and sends a one-time password (`?reveal=1` also returns it once). |

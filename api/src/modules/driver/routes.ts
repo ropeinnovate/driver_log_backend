@@ -1,14 +1,15 @@
 import { Router, type Request } from 'express';
 import { z } from 'zod';
-import { MAX_BACKDATE_DAYS, logUpsert, submitLogRequest, tripUpsert, type TodayResponse } from '@logbook/shared';
-import { db } from '../../db/knex.js';
+import { MAX_BACKDATE_DAYS, logUpsert, submitLogRequest, tripUpsert, type TodayResponse, type TripUpsert } from '@logbook/shared';
+import { db, type Trx } from '../../db/knex.js';
 import { conflict, forbidden, notFound, badRequest } from '../../lib/errors.js';
 import { addDays, todayLocal } from '../../lib/time.js';
 import { requireAuth, requireRole } from '../../middleware/auth.js';
 import { parseBody, parseQuery } from '../../middleware/validate.js';
 import { audit } from '../audit/audit.js';
 import { mapLog } from '../logs/mappers.js';
-import { bumpVehicleOdometer, loadLog, logSelect, nextSeq, recomputeLog, vehicleLastReading } from '../logs/service.js';
+import { receivePhoto, savePhoto, sendPhoto } from '../photos/photos.js';
+import { bumpVehicleOdometer, loadLog, logSelect, nextSeq, recomputeLog, recordedReading, vehicleLastReading } from '../logs/service.js';
 
 /**
  * Driver routes. Every query is scoped to the logged-in driver's own id
@@ -44,6 +45,16 @@ function assertDateAllowed(logDate: string) {
   if (logDate > today) throw badRequest('The log date cannot be in the future', { logDate: 'Cannot be in the future' });
   if (logDate < addDays(today, -MAX_BACKDATE_DAYS))
     throw badRequest(`Logs older than ${MAX_BACKDATE_DAYS} days must be entered by an admin`, { logDate: 'Too far in the past' });
+}
+
+/** Both photos must be this driver's own, already uploaded, and not on another trip. */
+async function assertPhotosUsable(trx: Trx, driverId: number, tripId: string, body: TripUpsert) {
+  for (const [field, id] of [['startPhotoId', body.startPhotoId], ['endPhotoId', body.endPhotoId]] as const) {
+    if (!(await trx('odometer_photos').where({ id, driver_id: driverId }).first('id')))
+      throw badRequest('The odometer photo has not been uploaded', { [field]: 'Take a photo of the odometer' });
+    const other = await trx('trips').whereNot({ id: tripId }).where((q) => q.where({ start_photo_id: id }).orWhere({ end_photo_id: id })).first('id');
+    if (other) throw badRequest('This photo is already on another trip', { [field]: 'Take a new photo' });
+  }
 }
 
 driverRouter.get('/today', async (req, res) => {
@@ -93,11 +104,16 @@ driverRouter.put('/logs/:id', async (req, res) => {
         .where({ id })
         .update({
           log_date: body.logDate,
-          odometer_start: body.odometerStart,
           start_tank_eighths: body.startTankEighths,
           vehicle_condition: body.vehicleCondition,
           remarks: body.remarks,
-          odometer_mismatch: reading.odometer != null && reading.odometer !== body.odometerStart,
+          ...(body.odometerStart === undefined
+            ? {}
+            : {
+                odometer_start: body.odometerStart,
+                odometer_start_auto: false,
+                odometer_mismatch: reading.odometer != null && reading.odometer !== body.odometerStart,
+              }),
         });
       await trx('trips').where({ daily_log_id: id }).update({ log_date: body.logDate });
     } else {
@@ -106,20 +122,23 @@ driverRouter.put('/logs/:id', async (req, res) => {
         throw conflict('You have no vehicle assigned. Please ask an admin to assign one.');
       const clash = await trx('daily_logs').where({ driver_id: driver.user_id, log_date: body.logDate }).first('id', 'status');
       if (clash) throw conflict('You already have a log for that date', { logDate: 'Already logged', existingLogId: clash.id });
-      const reading = await vehicleLastReading(trx, driver.vehicle_id);
+      const recorded = await recordedReading(trx, driver.vehicle_id, body.logDate);
+      const odometerStart = body.odometerStart ?? recorded;
+      if (odometerStart == null) throw badRequest('This vehicle has no odometer reading yet. Enter the reading on the vehicle\'s dashboard.', { odometerStart: 'Required' });
       await trx('daily_logs').insert({
         id,
         driver_id: driver.user_id,
         vehicle_id: driver.vehicle_id,
         client_id: driver.client_id,
         log_date: body.logDate,
-        odometer_start: body.odometerStart,
+        odometer_start: odometerStart,
+        odometer_start_auto: body.odometerStart === undefined,
         start_tank_eighths: body.startTankEighths,
         tank_capacity_l: driver.tank_capacity_l,
         vehicle_condition: body.vehicleCondition,
         remarks: body.remarks,
         source: 'app',
-        odometer_mismatch: reading.odometer != null && reading.odometer !== body.odometerStart,
+        odometer_mismatch: recorded != null && recorded !== odometerStart,
       });
     }
     await recomputeLog(trx, id);
@@ -144,9 +163,13 @@ driverRouter.put('/logs/:id/trips/:tripId', async (req, res) => {
       if (existing) return;
       assertOpen(log);
     }
+    await assertPhotosUsable(trx, driver.user_id, tripId, body);
     const confirmedAt = new Date(Math.min(new Date(body.confirmedAt).getTime(), Date.now()));
     const fields = {
       trip_time: new Date(body.tripTime),
+      end_time: new Date(body.endTime),
+      start_photo_id: body.startPhotoId,
+      end_photo_id: body.endPhotoId,
       from_location: body.fromLocation,
       to_location: body.toLocation,
       purpose: body.purpose,
@@ -190,6 +213,10 @@ driverRouter.delete('/logs/:id/trips/:tripId', async (req, res) => {
   res.json({ log: await loadLog(logId) });
 });
 
+/** Odometer photos are sent before the trip that uses them. */
+driverRouter.put('/photos/:id', receivePhoto, savePhoto);
+driverRouter.get('/photos/:id', (req, res) => sendPhoto(req, res, req.auth!.userId));
+
 /** The driver's signature on the day: locks the log. Repeating it is harmless. */
 driverRouter.post('/logs/:id/submit', async (req, res) => {
   const logId = idParam.parse(req.params.id);
@@ -199,7 +226,6 @@ driverRouter.post('/logs/:id/submit', async (req, res) => {
     const log = await trx('daily_logs').where({ id: logId, driver_id: driver.user_id }).forUpdate().first();
     if (!log) throw notFound('Log not found');
     if (log.status === 'submitted') return;
-    await recomputeLog(trx, logId);
     await trx('daily_logs')
       .where({ id: logId })
       .update({
@@ -208,6 +234,7 @@ driverRouter.post('/logs/:id/submit', async (req, res) => {
         vehicle_condition: body.vehicleCondition ?? log.vehicle_condition,
         remarks: body.remarks ?? log.remarks,
       });
+    await recomputeLog(trx, logId); // after the submit time is saved: the working hours depend on it
     await bumpVehicleOdometer(trx, log.vehicle_id, logId);
     await audit(trx, req, { action: 'log.submitted', entityType: 'daily_log', entityId: logId });
   });

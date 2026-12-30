@@ -1,6 +1,7 @@
 import type { Knex } from 'knex';
 import * as m001 from './migrations/001_initial.js';
 import * as m002 from './migrations/002_super_admin.js';
+import * as m003 from './migrations/003_trip_photos_and_times.js';
 
 /**
  * Migrations are imported statically instead of read from a folder, so the
@@ -10,6 +11,7 @@ import * as m002 from './migrations/002_super_admin.js';
 const migrations: Record<string, Knex.Migration> = {
   '001_initial': m001,
   '002_super_admin': m002,
+  '003_trip_photos_and_times': m003,
 };
 
 export const migrationSource: Knex.MigrationSource<string> = {

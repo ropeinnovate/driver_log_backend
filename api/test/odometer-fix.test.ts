@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { db, loginAs, makeAdmin, makeClient, makeDriver, makeVehicle, resetDb, tripBody, uuid } from './helpers.js';
+import { db, loginAs, makeAdmin, makeClient, makeDriver, makeVehicle, resetDb, tripFor, uuid } from './helpers.js';
 import { addDays, todayLocal } from '../src/lib/time.js';
 
 async function setup() {
@@ -11,7 +11,7 @@ async function setup() {
   const day = async (logDate: string, start: number, end: number) => {
     const logId = uuid(), tripId = uuid();
     await s.put(`/api/me/logs/${logId}`).send({ logDate, odometerStart: start, startTankEighths: 8 }).expect(200);
-    await s.put(`/api/me/logs/${logId}/trips/${tripId}`).send(tripBody({ startKm: start, endKm: end })).expect(200);
+    await s.put(`/api/me/logs/${logId}/trips/${tripId}`).send(await tripFor(s, { startKm: start, endKm: end })).expect(200);
     await s.post(`/api/me/logs/${logId}/submit`).send({ confirmedAt: new Date().toISOString() }).expect(200);
     return { logId, tripId };
   };
@@ -81,7 +81,7 @@ describe('correcting a wrong odometer reading', () => {
     const { logId, tripId } = await day(yesterday, 10020, 99999);
     await admin.patch(`/api/admin/logs/${logId}`).send({ status: 'open', reason: 'driver to fix' }).expect(200);
     expect(await last()).toBe(10020);
-    await s.put(`/api/me/logs/${logId}/trips/${tripId}`).send(tripBody({ startKm: 10020, endKm: 10050 })).expect(200);
+    await s.put(`/api/me/logs/${logId}/trips/${tripId}`).send(await tripFor(s, { startKm: 10020, endKm: 10050 })).expect(200);
     await s.post(`/api/me/logs/${logId}/submit`).send({ confirmedAt: new Date().toISOString() }).expect(200);
     expect(await last()).toBe(10050);
   });

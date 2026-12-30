@@ -286,6 +286,7 @@ async function commitRows(trx: Trx, req: Request, type: UploadType, planned: Pla
           log_date: header.log_date,
           ...trip,
           trip_time: new Date(trip.trip_time),
+          end_time: trip.end_time ? new Date(trip.end_time) : null,
           confirmed_at: new Date(),
           synced_at: new Date(),
         });

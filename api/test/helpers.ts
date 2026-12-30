@@ -7,7 +7,7 @@ import { consoleOutbox } from '../src/modules/notifications/channels.js';
 export const app = createApp();
 export const PASSWORD = 'Password1';
 
-const TABLES = ['message_deliveries', 'upload_batches', 'audit_log', 'trips', 'daily_logs', 'sessions', 'drivers', 'vehicles', 'users', 'clients'];
+const TABLES = ['message_deliveries', 'upload_batches', 'audit_log', 'trips', 'daily_logs', 'odometer_photos', 'sessions', 'drivers', 'vehicles', 'users', 'clients'];
 
 export async function resetDb() {
   await db.raw('SET FOREIGN_KEY_CHECKS = 0');
@@ -80,9 +80,26 @@ export function lastOtp(toE164: string): string {
 
 export const uuid = () => crypto.randomUUID();
 
+type Agent = ReturnType<typeof agent>;
+
+/** A tiny file that starts like a real JPEG; each one is different unless told otherwise. */
+export const jpeg = (content: string = uuid()) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(content)]);
+
+export async function uploadPhoto(s: Agent, opts: { id?: string; file?: Buffer; takenAt?: string } = {}) {
+  const id = opts.id ?? uuid();
+  await s.put(`/api/me/photos/${id}`).field('takenAt', opts.takenAt ?? new Date().toISOString()).attach('file', opts.file ?? jpeg(), 'odometer.jpg').expect(200);
+  return id;
+}
+
+/** A trip of 30 minutes, with both odometer photos already uploaded. */
+export async function tripFor(s: Agent, over: Partial<Record<string, unknown>> = {}) {
+  return tripBody({ startPhotoId: await uploadPhoto(s), endPhotoId: await uploadPhoto(s), ...over });
+}
+
 export function tripBody(over: Partial<Record<string, unknown>> = {}) {
   const now = new Date().toISOString();
-  return { tripTime: now, fromLocation: 'Ikeja', toLocation: 'Lekki', purpose: 'Staff pickup', startKm: 10000, endKm: 10030, fuelBoughtL: null, tankEighths: 6, confirmedAt: now, ...over };
+  const endTime = new Date(Date.parse((over.tripTime as string) ?? now) + 30 * 60_000).toISOString();
+  return { tripTime: now, endTime, startPhotoId: uuid(), endPhotoId: uuid(), fromLocation: 'Ikeja', toLocation: 'Lekki', purpose: 'Staff pickup', startKm: 10000, endKm: 10030, fuelBoughtL: null, tankEighths: 6, confirmedAt: now, ...over };
 }
 
 export { db };

@@ -30,6 +30,14 @@ export const MAX_KM = 9_999_999;
 export const MAX_FUEL_L = 999.99;
 /** How far back a driver may open or sync a log (covers time offline). */
 export const MAX_BACKDATE_DAYS = 7;
+/** Above this average speed over a trip, the trip is flagged: the km or the times are probably wrong. */
+export const MAX_AVG_KMH = 120;
+/** A log submitted on a later day, this long after its last trip ended, is late: the working day then ends with that trip. */
+export const LATE_SUBMIT_HOURS = 2;
+export const MAX_TRIP_HOURS = 24;
+/** Shrink photos on the phone first (about 1280 px wide, JPEG); this is only the upper limit. */
+export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+export const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
 export const PASSWORD_MIN = 8;
 export const OTP_TTL_HOURS = 72;
 
@@ -120,16 +128,41 @@ export interface SessionUser {
 
 export const logUpsert = z.object({
   logDate: isoDate,
-  odometerStart: km,
+  /**
+   * Leave out: the server uses the vehicle's last recorded reading, which the driver sees but cannot edit.
+   * Only needed when the vehicle has no reading at all (defaults.suggestedOdometerStart is null).
+   */
+  odometerStart: km.optional(),
   startTankEighths: tank,
   vehicleCondition: optionalText(500),
   remarks: optionalText(1000),
 });
 export type LogUpsert = z.infer<typeof logUpsert>;
 
+/** Reasons a trip needs an admin's attention. */
+export const TRIP_FLAGS = ['unrecorded_km', 'reading_went_back', 'too_fast', 'photo_reused'] as const;
+export type TripFlag = (typeof TRIP_FLAGS)[number];
+
+/** An odometer photo. The picture is at GET /me/photos/:id (the driver's own) or GET /admin/photos/:id. */
+export interface OdometerPhoto {
+  id: string;
+  /** When it was taken, on the phone's clock. */
+  takenAt: string;
+  /** When it reached the server. */
+  uploadedAt: string;
+  /** The very same picture was sent before. */
+  reused: boolean;
+}
+
 export const tripUpsert = z
   .object({
+    /** Start time: when the driver tapped Start trip. */
     tripTime: isoDateTime,
+    /** When the driver tapped End trip. */
+    endTime: isoDateTime,
+    /** Photos of the odometer, already sent with PUT /me/photos/:id. */
+    startPhotoId: uuid,
+    endPhotoId: uuid,
     fromLocation: shortText(150),
     toLocation: shortText(150),
     purpose: shortText(255),
@@ -143,7 +176,10 @@ export const tripUpsert = z
   .refine((v) => v.endKm >= v.startKm, {
     message: 'End km cannot be lower than start km',
     path: ['endKm'],
-  });
+  })
+  .refine((v) => Date.parse(v.endTime) >= Date.parse(v.tripTime), { message: 'End time cannot be before the start time', path: ['endTime'] })
+  .refine((v) => Date.parse(v.endTime) - Date.parse(v.tripTime) <= MAX_TRIP_HOURS * 3_600_000, { message: `A trip cannot be longer than ${MAX_TRIP_HOURS} hours`, path: ['endTime'] })
+  .refine((v) => v.startPhotoId !== v.endPhotoId, { message: 'Take a new photo at the end of the trip', path: ['endPhotoId'] });
 export type TripUpsert = z.infer<typeof tripUpsert>;
 
 export const submitLogRequest = z.object({
@@ -157,7 +193,11 @@ export interface Trip {
   id: string;
   dailyLogId: string;
   seq: number;
+  /** Start time. */
   tripTime: string;
+  /** Null for paper trips without one, and trips from before end times were recorded. */
+  endTime: string | null;
+  durationMin: number | null;
   fromLocation: string;
   toLocation: string;
   purpose: string;
@@ -168,6 +208,11 @@ export interface Trip {
   fuelUsedL: number;
   tankEighths: number;
   startKmMismatch: boolean;
+  /** Start km minus the reading before it. Above 0: km nobody recorded. Below 0: the reading went back. */
+  gapKm: number;
+  flags: TripFlag[];
+  startPhoto: OdometerPhoto | null;
+  endPhoto: OdometerPhoto | null;
   confirmedAt: string;
   syncedAt: string;
 }
@@ -192,6 +237,15 @@ export interface DailyLog {
   totalFuelBoughtL: number;
   totalFuelUsedL: number;
   tripCount: number;
+  /** Minutes spent on trips. */
+  drivingMin: number;
+  /** The working day: from the first trip's start to the submit. Null while the log is open. */
+  workStart: string | null;
+  workEnd: string | null;
+  workMin: number | null;
+  /** Submitted late (e.g. the next morning), so the working day ends with the last trip instead. */
+  lateSubmit: boolean;
+  flaggedTripCount: number;
   submittedAt: string | null;
   createdAt: string;
   trips?: Trip[];
@@ -286,6 +340,7 @@ export interface SummaryRow {
   totalKm: number;
   fuelBoughtL: number;
   fuelUsedL: number;
+  drivingMin: number;
 }
 
 export interface SummaryResponse {
@@ -298,6 +353,7 @@ export interface SummaryResponse {
 export const adminTripPatch = z
   .object({
     tripTime: isoDateTime,
+    endTime: isoDateTime,
     fromLocation: shortText(150),
     toLocation: shortText(150),
     purpose: shortText(255),
@@ -373,7 +429,10 @@ export interface VehicleRow {
   clientId: number;
   clientName: string;
   tankCapacityL: number;
+  /** The latest reading: moves forward as logs are submitted. */
   lastOdometerKm: number | null;
+  /** The reading an admin last set. Drivers never change it. */
+  presetOdometerKm: number | null;
   active: boolean;
   driverId: number | null;
   driverName: string | null;
@@ -459,6 +518,7 @@ export const UPLOAD_COLUMNS: Record<UploadType, { name: string; required: boolea
     { name: 'odometer_start', required: true, example: '45210' },
     { name: 'start_tank_eighths', required: true, example: '6' },
     { name: 'time', required: true, example: '08:30' },
+    { name: 'end_time', required: false, example: '09:15' },
     { name: 'from', required: true, example: 'Ikeja' },
     { name: 'to', required: true, example: 'Lekki' },
     { name: 'purpose', required: true, example: 'Staff pickup' },

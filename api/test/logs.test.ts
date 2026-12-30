@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { db, loginAs, makeClient, makeDriver, makeVehicle, resetDb, tripBody, uuid } from './helpers.js';
+import { db, loginAs, makeClient, makeDriver, makeVehicle, resetDb, tripFor, uuid } from './helpers.js';
 import { addDays, todayLocal } from '../src/lib/time.js';
 import { fuelUsed } from '../src/modules/logs/service.js';
 
@@ -32,8 +32,8 @@ describe('driver logs and trips', () => {
     expect(open.status).toBe(200);
     expect(open.body.log.odometerMismatch).toBe(false);
 
-    await s.put(`/api/me/logs/${logId}/trips/${uuid()}`).send(tripBody({ startKm: 10000, endKm: 10040, tankEighths: 6 })).expect(200);
-    const r = await s.put(`/api/me/logs/${logId}/trips/${uuid()}`).send(tripBody({ startKm: 10045, endKm: 10100, tankEighths: 8, fuelBoughtL: 40, tripTime: new Date(Date.now() + 60_000).toISOString() }));
+    await s.put(`/api/me/logs/${logId}/trips/${uuid()}`).send(await tripFor(s, { startKm: 10000, endKm: 10040, tankEighths: 6 })).expect(200);
+    const r = await s.put(`/api/me/logs/${logId}/trips/${uuid()}`).send(await tripFor(s, { startKm: 10045, endKm: 10100, tankEighths: 8, fuelBoughtL: 40, tripTime: new Date(Date.now() + 60_000).toISOString() }));
     const log = r.body.log;
     expect(log.tripCount).toBe(2);
     expect(log.totalKm).toBe(95);
@@ -55,7 +55,7 @@ describe('driver logs and trips', () => {
     const { s } = await setup();
     const logId = uuid();
     await s.put(`/api/me/logs/${logId}`).send({ logDate: todayLocal(), odometerStart: 10000, startTankEighths: 8 });
-    const r = await s.put(`/api/me/logs/${logId}/trips/${uuid()}`).send(tripBody({ startKm: 100, endKm: 50 }));
+    const r = await s.put(`/api/me/logs/${logId}/trips/${uuid()}`).send(await tripFor(s, { startKm: 100, endKm: 50 }));
     expect(r.status).toBe(400);
     expect(r.body.error.fields.endKm).toBeDefined();
   });
@@ -65,7 +65,7 @@ describe('driver logs and trips', () => {
     const logId = uuid();
     const tripId = uuid();
     await s.put(`/api/me/logs/${logId}`).send({ logDate: todayLocal(), odometerStart: 10000, startTankEighths: 8 });
-    for (let i = 0; i < 3; i++) await s.put(`/api/me/logs/${logId}/trips/${tripId}`).send(tripBody()).expect(200);
+    for (let i = 0; i < 3; i++) await s.put(`/api/me/logs/${logId}/trips/${tripId}`).send(await tripFor(s)).expect(200);
     expect(await db('trips').count({ n: '*' }).first()).toMatchObject({ n: 1 });
     // Repeating log creation is also safe
     expect((await s.put(`/api/me/logs/${logId}`).send({ logDate: todayLocal(), odometerStart: 10000, startTankEighths: 8 })).status).toBe(200);
@@ -86,16 +86,16 @@ describe('driver logs and trips', () => {
     const logId = uuid();
     await s.put(`/api/me/logs/${logId}`).send({ logDate: todayLocal(), odometerStart: 10000, startTankEighths: 8 });
     const tripId = uuid();
-    await s.put(`/api/me/logs/${logId}/trips/${tripId}`).send(tripBody({ endKm: 10080 }));
+    await s.put(`/api/me/logs/${logId}/trips/${tripId}`).send(await tripFor(s, { endKm: 10080 }));
     const sub = await s.post(`/api/me/logs/${logId}/submit`).send({ confirmedAt: new Date().toISOString(), remarks: 'All good' });
     expect(sub.body.log.status).toBe('submitted');
     expect(sub.body.log.remarks).toBe('All good');
     expect((await s.post(`/api/me/logs/${logId}/submit`).send({ confirmedAt: new Date().toISOString() })).status).toBe(200);
-    expect((await s.put(`/api/me/logs/${logId}/trips/${uuid()}`).send(tripBody())).status).toBe(409);
+    expect((await s.put(`/api/me/logs/${logId}/trips/${uuid()}`).send(await tripFor(s))).status).toBe(409);
     expect((await s.delete(`/api/me/logs/${logId}/trips/${tripId}`)).status).toBe(409);
     expect((await s.put(`/api/me/logs/${logId}`).send({ logDate: todayLocal(), odometerStart: 1, startTankEighths: 1 })).status).toBe(409);
     // A retried sync of an already-saved trip is accepted silently
-    expect((await s.put(`/api/me/logs/${logId}/trips/${tripId}`).send(tripBody({ endKm: 10080 }))).status).toBe(200);
+    expect((await s.put(`/api/me/logs/${logId}/trips/${tripId}`).send(await tripFor(s, { endKm: 10080 }))).status).toBe(200);
     expect((await db('vehicles').where({ id: v }).first()).last_odometer_km).toBe(10080);
     const next = await s.get('/api/me/today');
     expect(next.body.defaults.suggestedOdometerStart).toBe(10080);

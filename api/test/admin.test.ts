@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { parse } from 'csv-parse/sync';
-import { db, loginAs, makeAdmin, makeClient, makeDriver, makeVehicle, resetDb, tripBody, uuid, asJson } from './helpers.js';
+import { db, loginAs, makeAdmin, makeClient, makeDriver, makeVehicle, resetDb, tripFor, uuid, asJson } from './helpers.js';
 import { todayLocal } from '../src/lib/time.js';
 
 async function driverWithTrips(clientId: number, trips: { purpose: string; km: number; fuel?: number | null }[]) {
@@ -14,7 +14,7 @@ async function driverWithTrips(clientId: number, trips: { purpose: string; km: n
   for (const trip of trips) {
     await s
       .put(`/api/me/logs/${logId}/trips/${uuid()}`)
-      .send(tripBody({ purpose: trip.purpose, startKm: km, endKm: km + trip.km, fuelBoughtL: trip.fuel ?? null, tankEighths: 7, tripTime: new Date((t += 60_000)).toISOString() }))
+      .send(await tripFor(s, { purpose: trip.purpose, startKm: km, endKm: km + trip.km, fuelBoughtL: trip.fuel ?? null, tankEighths: 7, tripTime: new Date((t += 60_000)).toISOString() }))
       .expect(200);
     km += trip.km;
   }
